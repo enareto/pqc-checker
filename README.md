@@ -34,6 +34,14 @@ the NSA advisory; ML-DSA is recognised), and other servers the page loaded
 from without post-quantum protection, including cross-site iframes. Optional
 desktop notifications fire once per non-PQ site per browser session.
 
+| Post-quantum site | Classic-only site |
+| --- | --- |
+| ![Popup for a site using X25519MLKEM768: green "Post-quantum protected" header](docs/screenshots/popup-pq.png) | ![Popup for a site using only X25519: red "Not post-quantum" header](docs/screenshots/popup-classic.png) |
+
+<sub>Captured against the local test servers (`tests/screenshots.py`), so the
+certificate is a self-signed test one ("Issued by localhost"). On real sites
+this shows the actual CA.</sub>
+
 ### What it does not tell you
 
 - **Key exchange only.** A PQ badge means recorded traffic is protected
@@ -141,7 +149,11 @@ Playwright's bundled Chromium; set `CHROME=/path/to/chrome` to use another
 build. Branded Google Chrome (137+) ignores `--load-extension`, so use Chrome
 for Testing or Chromium. `curl https://localhost:8443/` failing with a
 handshake error is normal: that server accepts only ML-KEM, which macOS's curl
-doesn't support. The test covers redirects, navigation from the New Tab
+doesn't support.
+
+To regenerate the README screenshots after changing the popup, run
+`python3 tests/screenshots.py` with the test servers up. It writes
+`docs/screenshots/popup-pq.png` and `popup-classic.png`. The test covers redirects, navigation from the New Tab
 page, same-tab navigation, the back button, a classic cross-site iframe, and
 a page already open when monitoring is switched on.
 
