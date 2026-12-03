@@ -30,8 +30,9 @@ Everything else in the repo is development material.
 - `extension/popup.html` / `extension/popup.js`: details panel for the active tab.
 - `extension/icons/`: 16/32/48/128 px PNGs.
 - `extension/README.md`: end-user notes shown inside the extension folder.
+- `docs/screenshots/`: popup PNGs used by `README.md`. Rerun `tests/screenshots.py` when the popup changes. Element screenshots and `device_scale_factor` produce tiled/repeated images in headed Chromium; size the viewport to the body and take a page screenshot.
 - `LICENSE` (MIT) and `extension/LICENSE` (identical copy); `SECURITY.md`.
-- `tests/`: local TLS test servers (Go) and an end-to-end Playwright test. Not part of the extension; never put it inside `extension/`.
+- `tests/`: local TLS test servers (Go), an end-to-end Playwright test, and `screenshots.py` (regenerates `docs/screenshots/` for the README; maps `pq-site.test` / `classic-site.test` onto the servers with `--host-resolver-rules`). Not part of the extension; never put it inside `extension/`.
 - Don't commit build artifacts (zips). Release zips are attached to GitHub Releases instead.
 
 ## How detection works (background.js)
