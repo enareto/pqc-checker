@@ -11,15 +11,21 @@ Click the icon for details: key exchange group, TLS version, cipher, the
 certificate's signature algorithm, and which other servers the page loaded
 from without post-quantum protection.
 
-## Install or update
+Full documentation, the permission details and how to send feedback:
+https://github.com/enareto/pqc-checker
 
-If you installed an earlier version, remove it on `chrome://extensions` first
-(or click the reload icon on its card after replacing the folder).
+## Install
 
-
-1. Unzip this folder somewhere permanent.
+1. Keep this folder somewhere permanent (Chrome loads it from there).
 2. Open `chrome://extensions` and turn on **Developer mode** (top right).
-3. Click **Load unpacked** and choose the `pqc-checker` folder.
+3. Click **Load unpacked** and choose this folder: `extension/` in a git
+   clone, or `pqc-checker/` from a release zip.
+
+## Update
+
+Unpacked extensions don't update themselves. Replace this folder (or
+`git pull`), then click the reload icon on PQC Checker's card in
+`chrome://extensions`.
 
 ## Things to know
 
@@ -27,7 +33,9 @@ If you installed an earlier version, remove it on `chrome://extensions` first
   `debugger` permission. Chrome will show a bar saying
   "PQC Checker started debugging this browser". That's expected. If you click
   Cancel on it, that tab stops being monitored until you click **Re-check**.
-- Nothing leaves your computer: the extension makes no network requests.
+- Nothing leaves your computer: the extension sends nothing anywhere. The
+  only request it can trigger is the page re-fetching its own favicon (same
+  site, no cookies) when the first result was missed.
 - Pages restored from cache show the result from your last visit to that site
   until a fresh connection confirms it. Chrome's own pages (chrome://, the
   Web Store) can't be checked.
