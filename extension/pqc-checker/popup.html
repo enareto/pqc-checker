@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>PQC Checker</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; width: 340px; color: #1f1f1f; overflow-x: hidden; }
+    header { padding: 14px 16px 12px; color: #fff; }
+    header.pq { background: #2e7d32; }
+    header.classic, header.insecure { background: #c62828; }
+    header.unknown { background: #616161; }
+    header h1 { font-size: 16px; margin: 0 0 2px; }
+    header p { margin: 0; opacity: .92; word-break: break-all; }
+    main { padding: 10px 16px 4px; }
+    table { width: 100%; border-collapse: collapse; }
+    td { padding: 4px 0; vertical-align: top; }
+    td:first-child { color: #666; width: 42%; padding-right: 8px; }
+    .warn { color: #b71c1c; }
+    .ok { color: #2e7d32; }
+    .note { color: #666; font-size: 12px; margin: 8px 0; }
+    h2 { font-size: 13px; margin: 12px 0 4px; }
+    ul { margin: 4px 0; padding-left: 18px; max-height: 110px; overflow: auto; }
+    footer { border-top: 1px solid #e0e0e0; padding: 8px 16px 12px; }
+    label { display: block; margin: 4px 0; }
+    button { margin-top: 6px; font: inherit; padding: 4px 10px; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <header id="hdr" class="unknown">
+    <h1 id="headline">Checking…</h1>
+    <p id="host"></p>
+  </header>
+  <main id="details"></main>
+  <footer>
+    <label><input type="checkbox" id="notify"> Notify me about non-post-quantum sites</label>
+    <label><input type="checkbox" id="enabled"> Monitoring on</label>
+    <button id="recheck">Re-check this page</button>
+  </footer>
+  <script src="popup.js"></script>
+</body>
+</html>
