@@ -5,7 +5,7 @@
 //   https://localhost:8445/   post-quantum page embedding a classic iframe + image from 127.0.0.1:8444
 //   http://localhost:8080/    301 redirect to https://127.0.0.1:8443/ (different host)
 //
-// Run: go run ./tests/servers   (Go 1.24+; uses a throwaway self-signed cert)
+// Run: cd tests && go run ./servers   (Go 1.24+; uses a throwaway self-signed cert)
 package main
 
 import (

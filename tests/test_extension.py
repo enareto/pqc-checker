@@ -1,10 +1,12 @@
 """End-to-end test for PQC Checker in a real Chrome.
 
-Needs: the test servers running (go run ./tests/servers), Python Playwright
-(pip install playwright), and a Chrome that accepts --load-extension
-(Chrome for Testing or Chromium; branded Google Chrome ignores the flag).
+Needs: the test servers running (cd tests && go run ./servers), Python
+Playwright, and a Chromium that accepts --load-extension. By default this uses
+Playwright's bundled Chromium; set CHROME to use another build (Chrome for
+Testing or Chromium; branded Google Chrome ignores --load-extension).
 
-    CHROME=/path/to/chrome python3 tests/test_extension.py
+    pip install playwright && python3 -m playwright install chromium
+    python3 tests/test_extension.py
     # On a headless Linux box: xvfb-run -a python3 tests/test_extension.py
 
 Extensions need a headed browser, hence headless=False.
@@ -17,8 +19,8 @@ import tempfile
 
 from playwright.async_api import async_playwright
 
-EXT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-CHROME = os.environ.get("CHROME", "/usr/bin/google-chrome")
+EXT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "extension"))
+CHROME = os.environ.get("CHROME")  # None: Playwright's bundled Chromium
 
 
 async def tab_state(sw, url_prefix):
