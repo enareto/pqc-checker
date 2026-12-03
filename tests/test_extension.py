@@ -1,0 +1,91 @@
+"""End-to-end test for PQC Checker in a real Chrome.
+
+Needs: the test servers running (go run ./tests/servers), Python Playwright
+(pip install playwright), and a Chrome that accepts --load-extension
+(Chrome for Testing or Chromium; branded Google Chrome ignores the flag).
+
+    CHROME=/path/to/chrome python3 tests/test_extension.py
+    # On a headless Linux box: xvfb-run -a python3 tests/test_extension.py
+
+Extensions need a headed browser, hence headless=False.
+"""
+import asyncio
+import os
+import shutil
+import sys
+import tempfile
+
+from playwright.async_api import async_playwright
+
+EXT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+CHROME = os.environ.get("CHROME", "/usr/bin/google-chrome")
+
+
+async def tab_state(sw, url_prefix):
+    tab_id = await sw.evaluate(
+        "async (u) => (await chrome.tabs.query({})).find(t => (t.url || '').startsWith(u))?.id", url_prefix)
+    st = await sw.evaluate("async (k) => (await chrome.storage.session.get(k))[k]", f"tab:{tab_id}") or {}
+    badge = await sw.evaluate("async (id) => chrome.action.getBadgeText({tabId: id})", tab_id)
+    main = st.get("main") or {}
+    return {"badge": badge, "host": st.get("host"), "group": main.get("keyExchangeGroup"),
+            "fromCache": main.get("fromCache", False), "subresources": st.get("subresources") or {}}
+
+
+async def main():
+    profile = tempfile.mkdtemp(prefix="pqc-profile-")
+    try:
+        async with async_playwright() as p:
+            ctx = await p.chromium.launch_persistent_context(
+                profile, executable_path=CHROME, headless=False,
+                args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}",
+                      "--ignore-certificate-errors", "--no-first-run"])
+            sw = ctx.service_workers[0] if ctx.service_workers else await ctx.wait_for_event("serviceworker")
+            await asyncio.sleep(1)
+            checks = []
+
+            # No artificial delays before navigating: this is how real browsing behaves.
+            pg = await ctx.new_page()
+            await pg.goto("http://localhost:8080/"); await asyncio.sleep(1.5)
+            checks.append(("redirect to another host", await tab_state(sw, "https://127.0.0.1:8443"), "PQ"))
+
+            pg2 = await ctx.new_page()
+            await pg2.goto("chrome://newtab/"); await asyncio.sleep(0.5)
+            await pg2.goto("https://localhost:8443/?n"); await asyncio.sleep(1.5)
+            checks.append(("opened from the New Tab page", await tab_state(sw, "https://localhost:8443/?n"), "PQ"))
+
+            pg3 = await ctx.new_page()
+            await pg3.goto("https://localhost:8444/?a"); await asyncio.sleep(1.5)
+            checks.append(("new tab, classic site", await tab_state(sw, "https://localhost:8444/?a"), "!"))
+            await pg3.goto("https://localhost:8443/?b"); await asyncio.sleep(1.5)
+            checks.append(("same tab, next site", await tab_state(sw, "https://localhost:8443/?b"), "PQ"))
+            await pg3.go_back(); await asyncio.sleep(1.5)
+            checks.append(("back button", await tab_state(sw, "https://localhost:8444/?a"), "!"))
+
+            pg4 = await ctx.new_page()
+            await pg4.goto("https://localhost:8445/"); await asyncio.sleep(2)
+            iframe = await tab_state(sw, "https://localhost:8445/")
+            checks.append(("page with classic iframe", iframe, "PQ"))
+
+            await sw.evaluate("async () => { await chrome.storage.local.set({enabled: false}); await detachAll(); }")
+            pg5 = await ctx.new_page()
+            await pg5.goto("https://localhost:8444/?late"); await asyncio.sleep(1)
+            await sw.evaluate("async () => { await chrome.storage.local.set({enabled: true}); await attachAll(); }")
+            await asyncio.sleep(3)
+            checks.append(("already open when monitoring turned on", await tab_state(sw, "https://localhost:8444/?late"), "!"))
+
+            ok = True
+            for name, st, expected in checks:
+                passed = st["badge"] == expected
+                ok &= passed
+                print(("PASS " if passed else "FAIL ") + name, st)
+            listed = "127.0.0.1:8444" in iframe["subresources"]
+            ok &= listed
+            print(("PASS " if listed else "FAIL ") + "classic iframe listed as another server")
+            await ctx.close()
+        print("\nALL PASSED" if ok else "\nFAILURES")
+        sys.exit(0 if ok else 1)
+    finally:
+        shutil.rmtree(profile, ignore_errors=True)
+
+
+asyncio.run(main())
