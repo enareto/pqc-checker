@@ -1,7 +1,8 @@
 # PQC Checker
 
 Chrome extension (Manifest V3) that shows whether each site uses post-quantum
-(ML-KEM) TLS key exchange, and warns when it doesn't. Plain JavaScript, no
+(ML-KEM) TLS key exchange, and warns when it doesn't. It also flags sites whose
+certificate chain has an ECDSA P-256 CA key, which Chrome plans to distrust. Plain JavaScript, no
 build step, no dependencies, no network calls of its own.
 
 ## Why it exists
@@ -14,6 +15,15 @@ elliptic curves other than P-384/P-521 and EdDSA, with P-384 and RSA-3072+ as
 interim fallbacks. No public break of RSA or ECC has been shown. The extension
 lets a user see which sites protect traffic with a post-quantum hybrid
 (so recorded traffic can't be decrypted later).
+
+On Dec 3, 2026 Google (Chrome Security blog, "Keeping HTTPS connections safe
+in Chrome", https://blog.google/security/keeping-https-connections-safe-in-chrome/)
+announced that from **March 15, 2027** Chrome intends to stop trusting CA keys
+using ECDSA P-256 (secp256r1) and show a full-page interstitial. The trigger is
+the key of any CA in the chain (intermediates and roots), not the site's own
+key. Google didn't name Chrome versions, exceptions or enterprise-root
+handling. Press coverage: ~330 intermediates and 3 roots from 8 CA owners,
+including Google Trust Services (WE1/WE2).
 
 **Audience for now: security practitioners, not consumers.** It is distributed
 only as a GitHub repo (`github.com/enareto/pqc-checker`) that people load
@@ -32,7 +42,7 @@ Everything else in the repo is development material.
 - `extension/README.md`: end-user notes shown inside the extension folder.
 - `docs/screenshots/`: popup PNGs used by `README.md`. Rerun `tests/screenshots.py` when the popup changes. Element screenshots and `device_scale_factor` produce tiled/repeated images in headed Chromium; size the viewport to the body and take a page screenshot.
 - `LICENSE` (MIT) and `extension/LICENSE` (identical copy); `SECURITY.md`.
-- `tests/`: local TLS test servers (Go), an end-to-end Playwright test, and `screenshots.py` (regenerates `docs/screenshots/` for the README; maps `pq-site.test` / `classic-site.test` onto the servers with `--host-resolver-rules`). Not part of the extension; never put it inside `extension/`.
+- `tests/`: local TLS test servers (Go), an end-to-end Playwright test, `fixtures/` (RSA 2048/3072, Ed25519, P-521 DER certs for the parser checks; made with `openssl req -x509`), and `screenshots.py` (regenerates `docs/screenshots/` for the README; maps `pq-site.test` / `classic-site.test` / `p256-ca-site.test` onto the servers with `--host-resolver-rules`). Not part of the extension; never put it inside `extension/`.
 - Don't commit build artifacts (zips). Release zips are attached to GitHub Releases instead.
 
 ## How detection works (background.js)
@@ -47,6 +57,12 @@ attaches the DevTools protocol to each tab with `chrome.debugger` (protocol
   `serverSignatureAlgorithm` is mapped to a name via `SIG_ALGS`. P-256
   (0x0403) and Ed25519 (0x0807) are marked as flagged by the NSA advisory;
   ML-DSA code points 0x0904-0x0906 come from the IETF draft.
+- **CA chain (P-256 distrust):** after a page result is recorded (`commitMain` / `fillMain`), `checkChain` calls
+  `Network.getCertificate({origin})` (allowed for extensions; returns base64 DER, leaf first) once per origin
+  (`chainByOrigin`), parses each cert with the small DER reader in background.js (`parseCert`: subject/issuer
+  CN or O, SPKI key type: ECDSA curve, RSA modulus size, Ed25519/Ed448, ML-DSA), and stores
+  `main.chain = { leaf, cas, missingRoot, caP256 }`. `caP256` is true if any cert after the leaf is P-256;
+  the leaf is ignored, as in Google's rule.
 - **Results are tied to the page at commit time, not when the response arrives.**
   Document responses are buffered (`pendingDocs` by loaderId, `pendingByUrl`
   by tab+URL) and resolved on `Page.frameNavigated` (main frame) or
@@ -57,8 +73,8 @@ attaches the DevTools protocol to each tab with `chrome.debugger` (protocol
   3. `scheduleProbe`: after 1.5 s with no result, `Runtime.evaluate` makes the page fetch its own `/favicon.ico` (no-cors, no credentials).
 - **Iframes:** `webNavigation.onCommitted` with frameId > 0 adds to `subframeCommits`. Matching Document responses are recorded as other servers ("subresources") in either arrival order.
 - **State:** the in-memory `tabStates` Map is the source of truth, written through to `chrome.storage.session` (survives service-worker restarts). This avoids lost updates from concurrent events.
-- **Badge:** green `PQ`, red `!`, red `HTTP`. It's re-applied on `tabs.onUpdated` status `complete`, because Chrome resets per-tab badges on navigation.
-- **Notifications:** once per host per browser session, toggle in the popup (`notify` in `chrome.storage.local`). `enabled` toggles monitoring (detaches all).
+- **Badge:** green `PQ`, orange `CA` (PQ key exchange but `caP256`), red `!` (classic; tooltip adds the CA warning if `caP256`), red `HTTP`. It's re-applied on `tabs.onUpdated` status `complete`, because Chrome resets per-tab badges on navigation.
+- **Notifications:** once per host per browser session (separately for non-PQ and for P-256 CA, `notified:` / `notifiedCA:` keys), toggle in the popup (`notify` in `chrome.storage.local`). `enabled` toggles monitoring (detaches all).
 - If the user clicks **Cancel** on Chrome's debugging bar (`onDetach` reason `canceled_by_user`), that tab is left alone until **Re-check**.
 
 ## Pitfalls already hit (don't regress these)
@@ -70,11 +86,12 @@ attaches the DevTools protocol to each tab with `chrome.debugger` (protocol
 5. **Cross-site iframes run out of process (OOPIF)**: their `Page.frameNavigated` never reaches the tab's debugger session, and main-frame-ID matching was flaky for new tabs. Use `webNavigation.onCommitted` frameId > 0.
 6. **"Another debugger is already attached"** usually means our own session from before a service-worker restart: treat it as attached and re-enable the domains.
 7. A test that waits before navigating hides race conditions. The original version passed such a test but failed in real browsing. Keep tests navigating immediately.
+8. **`Network.getCertificate` returns the chain the server sent**, not Chrome's verified path. Most servers omit the root (google.com sends leaf + WE2 only), so a root's key usually can't be checked; `missingRoot` records the last cert's issuer and the popup says it wasn't checked. Don't claim a full-chain check.
 
 ## Testing
 
 ```bash
-(cd tests && go run ./servers) &      # :8443 PQ, :8444 classic, :8445 iframe page, :8080 redirect
+(cd tests && go run ./servers) &      # :8443 PQ, :8444 classic, :8445 iframe page, :8446 P-256 CA, :8080 redirect
 pip install playwright && python3 -m playwright install chromium
 python3 tests/test_extension.py
 # headless Linux: xvfb-run -a python3 tests/test_extension.py
@@ -87,13 +104,20 @@ ignores `--load-extension`. Extensions need a headed browser (use xvfb on
 servers). macOS curl can't handshake with :8443 (ML-KEM only); that's expected.
 In the Claude Code sandbox, the servers, pip/playwright installs and the test
 must run outside the sandbox (Go build cache, port binding, TLS via proxy).
-The test covers: redirect to another host, navigation from the New Tab page,
-a classic site in a new tab, the next site in the same tab, the back button,
-a page with a classic cross-site iframe (must be listed as another server),
-and a page already open when monitoring is switched on. All 8 checks must pass.
+The servers use a throwaway CA generated at startup (root P-384; "Test CA 1"
+P-384 for 8443-8445, "Test CA 2" P-256 for 8446) and send leaf + intermediate
++ root. The test covers: redirect to another host, navigation from the New
+Tab page, a classic site in a new tab, the next site in the same tab, the back
+button, a PQ site with a P-256 intermediate (badge `CA`), a page with a
+classic cross-site iframe (must be listed as another server), a page already
+open when monitoring is switched on, CA keys read from both chains, no false
+"missing root" when the root is sent, and
+`parseCert` on the four fixtures. All 16 checks must pass.
 
 Manual check: `chrome://extensions` → Developer mode → Load unpacked →
 `extension/`, then browse real sites (most large sites and CDNs are PQ already).
+As of Dec 4, 2026: google.com and cloudflare.com → `CA` (GTS WE2/WE1, P-256);
+letsencrypt.org → `PQ` (all P-384 CAs); github.com → `!` (X25519; Sectigo E36 is P-256).
 
 ## Distribution: GitHub only, for practitioners
 

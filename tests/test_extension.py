@@ -12,6 +12,7 @@ Testing or Chromium; branded Google Chrome ignores --load-extension).
 Extensions need a headed browser, hence headless=False.
 """
 import asyncio
+import base64
 import os
 import shutil
 import sys
@@ -19,6 +20,7 @@ import tempfile
 
 from playwright.async_api import async_playwright
 
+FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 EXT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "extension"))
 CHROME = os.environ.get("CHROME")  # None: Playwright's bundled Chromium
 
@@ -29,8 +31,10 @@ async def tab_state(sw, url_prefix):
     st = await sw.evaluate("async (k) => (await chrome.storage.session.get(k))[k]", f"tab:{tab_id}") or {}
     badge = await sw.evaluate("async (id) => chrome.action.getBadgeText({tabId: id})", tab_id)
     main = st.get("main") or {}
+    chain = main.get("chain") or {}
     return {"badge": badge, "host": st.get("host"), "group": main.get("keyExchangeGroup"),
-            "fromCache": main.get("fromCache", False), "subresources": st.get("subresources") or {}}
+            "fromCache": main.get("fromCache", False), "subresources": st.get("subresources") or {},
+            "caKeys": [c["key"] for c in chain.get("cas", [])], "missingRoot": chain.get("missingRoot")}
 
 
 async def main():
@@ -63,6 +67,11 @@ async def main():
             await pg3.go_back(); await asyncio.sleep(1.5)
             checks.append(("back button", await tab_state(sw, "https://localhost:8444/?a"), "!"))
 
+            pg_ca = await ctx.new_page()
+            await pg_ca.goto("https://localhost:8446/"); await asyncio.sleep(1.5)
+            p256 = await tab_state(sw, "https://localhost:8446/")
+            checks.append(("PQ site whose chain has a P-256 CA", p256, "CA"))
+
             pg4 = await ctx.new_page()
             await pg4.goto("https://localhost:8445/"); await asyncio.sleep(2)
             iframe = await tab_state(sw, "https://localhost:8445/")
@@ -83,6 +92,24 @@ async def main():
             listed = "127.0.0.1:8444" in iframe["subresources"]
             ok &= listed
             print(("PASS " if listed else "FAIL ") + "classic iframe listed as another server")
+            for name, got, want in [
+                ("CA keys read from chain (P-384 CA)", checks[0][1]["caKeys"], ["ECDSA P-384", "ECDSA P-384"]),
+                ("CA keys read from chain (P-256 CA)", p256["caKeys"], ["ECDSA P-256", "ECDSA P-384"]),
+                ("chain ending in a root isn't reported as missing one", p256["missingRoot"], ""),
+            ]:
+                ok &= got == want
+                print(("PASS " if got == want else "FAIL ") + name, got)
+
+            # Key types the test servers don't cover, from fixture certificates.
+            for fixture, want in [("rsa2048.der", "RSA 2048"), ("rsa3072.der", "RSA 3072"),
+                                  ("ed25519.der", "Ed25519"), ("p521.der", "ECDSA P-521")]:
+                with open(os.path.join(FIXTURES, fixture), "rb") as f:
+                    b64 = base64.b64encode(f.read()).decode()
+                got = await sw.evaluate("(b) => parseCert(b)", b64)
+                passed = (got["key"] == want and got["name"].startswith("Fixture")
+                          and got["issuer"] == got["name"] and not got["p256"])
+                ok &= passed
+                print(("PASS " if passed else "FAIL ") + "parse " + fixture, got)
             await ctx.close()
         print("\nALL PASSED" if ok else "\nFAILURES")
         sys.exit(0 if ok else 1)

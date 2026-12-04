@@ -5,6 +5,7 @@ them so the screenshots don't show localhost ports:
 
     pq-site.test      -> 127.0.0.1:8443 (X25519MLKEM768)
     classic-site.test -> 127.0.0.1:8444 (X25519 only)
+    p256-ca-site.test -> 127.0.0.1:8446 (X25519MLKEM768, P-256 intermediate CA)
 
     (cd tests && go run ./servers) &
     python3 tests/screenshots.py
@@ -26,8 +27,10 @@ CHROME = os.environ.get("CHROME")
 SHOTS = [
     ("https://pq-site.test/", "popup-pq.png"),
     ("https://classic-site.test/", "popup-classic.png"),
+    ("https://p256-ca-site.test/", "popup-p256-ca.png"),
 ]
-RULES = "MAP pq-site.test:443 127.0.0.1:8443, MAP classic-site.test:443 127.0.0.1:8444"
+RULES = ("MAP pq-site.test:443 127.0.0.1:8443, MAP classic-site.test:443 127.0.0.1:8444, "
+         "MAP p256-ca-site.test:443 127.0.0.1:8446")
 
 
 async def main():

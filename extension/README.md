@@ -4,11 +4,15 @@ A Chrome extension that shows whether each site you visit uses post-quantum
 (ML-KEM) key exchange, and warns you when it doesn't.
 
 - Green **PQ** badge: the connection used a post-quantum hybrid such as X25519MLKEM768.
+- Orange **CA** badge: post-quantum, but a CA in the site's certificate chain
+  has an ECDSA P-256 key. Chrome plans to stop trusting those certificates
+  from March 15, 2027.
 - Red **!** badge: classic key exchange only (for example X25519 or P-256).
 - **HTTP** badge: not encrypted at all.
 
 Click the icon for details: key exchange group, TLS version, cipher, the
-certificate's signature algorithm, and which other servers the page loaded
+certificate's signature algorithm, the key type of each CA in the
+certificate chain, and which other servers the page loaded
 from without post-quantum protection.
 
 Full documentation, the permission details and how to send feedback:
