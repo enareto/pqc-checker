@@ -63,10 +63,20 @@ async function render() {
     return;
   }
 
-  hdr.className = main.verdict;
-  headline.textContent = main.verdict === "pq" ? "Post-quantum protected"
+  const chain = main.chain;
+  const caP256 = !!(chain && chain.caP256);
+  hdr.className = main.verdict === "pq" && caP256 ? "ca" : main.verdict;
+  headline.textContent = main.verdict === "pq" ? (caP256 ? "Post-quantum, but CA to be distrusted" : "Post-quantum protected")
     : main.verdict === "insecure" ? "Not encrypted (HTTP)"
     : "Not post-quantum";
+
+  if (caP256) {
+    const ca = chain.cas.find(c => c.p256);
+    details.append(el("p", { className: "alert" },
+      "From March 15, 2027, Chrome plans to stop trusting CA keys that use ECDSA P-256 and to show a " +
+      "full-page warning instead of this site. Its certificate chain includes " + ca.name +
+      " (P-256). The site needs a certificate from a CA without a P-256 key."));
+  }
 
   const table = el("table");
   row(table, "Key exchange", main.keyExchangeGroup, main.pq ? "ok" : "warn");
@@ -90,6 +100,16 @@ async function render() {
   } else if (main.verdict === "classic") {
     details.append(el("p", { className: "note" },
       "Traffic to this site relies only on classic key exchange. Someone who records it today could decrypt it later if that maths is broken. Avoid sending highly sensitive information here, or use a VPN that supports post-quantum key exchange."));
+  }
+
+  if (chain && (chain.cas.length || chain.missingRoot)) {
+    details.append(el("h2", {}, "Certificate chain (CA keys)"));
+    const ul = el("ul");
+    for (const ca of chain.cas) ul.append(el("li", { className: ca.p256 ? "warn" : "" }, ca.name + " — " + ca.key));
+    if (chain.missingRoot) {
+      ul.append(el("li", { className: "note" }, chain.missingRoot + " — root not sent by the server, not checked"));
+    }
+    details.append(ul);
   }
 
   const subs = state.subresources || {};

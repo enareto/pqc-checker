@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PQC Checker",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "Shows whether each site you visit uses post-quantum (ML-KEM) key exchange, and warns you when it doesn't.",
   "permissions": ["debugger", "tabs", "webNavigation", "notifications", "storage"],
   "background": { "service_worker": "background.js" },

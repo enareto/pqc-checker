@@ -2,7 +2,9 @@
 //
 // Chrome doesn't expose TLS details to normal extension APIs, so this attaches
 // the Chrome DevTools Protocol (chrome.debugger) to each tab and reads the
-// negotiated key exchange group from Network.responseReceived securityDetails.
+// negotiated key exchange group from Network.responseReceived securityDetails,
+// and the certificate chain from Network.getCertificate (to flag ECDSA P-256
+// CA keys, which Chrome plans to distrust from March 15, 2027).
 // Results are tied to the page when Chrome commits the navigation, so redirects,
 // iframes and pages opened from the New Tab page are attributed correctly.
 // Everything stays on your machine: no data is sent anywhere.
@@ -64,6 +66,130 @@ function classify(details) {
   };
 }
 
+// --- Certificate chain ------------------------------------------------------
+// Chrome plans to stop trusting CA keys on ECDSA P-256 from March 15, 2027
+// (Chrome Security blog, Dec 3, 2026). What counts is the key of every CA in
+// the chain (intermediates and root), not the site's own key. securityDetails
+// doesn't include the chain, so it comes from Network.getCertificate (base64
+// DER, leaf first) and is parsed here.
+
+const P256_CA_DISTRUST_DATE = "March 15, 2027";
+
+const KEY_OIDS = {
+  "1.2.840.113549.1.1.1": "RSA",
+  "1.2.840.113549.1.1.10": "RSA-PSS",
+  "1.3.101.112": "Ed25519",
+  "1.3.101.113": "Ed448",
+  "2.16.840.1.101.3.4.3.17": "ML-DSA-44",
+  "2.16.840.1.101.3.4.3.18": "ML-DSA-65",
+  "2.16.840.1.101.3.4.3.19": "ML-DSA-87"
+};
+const EC_CURVES = {
+  "1.2.840.10045.3.1.7": "P-256",
+  "1.3.132.0.34": "P-384",
+  "1.3.132.0.35": "P-521"
+};
+
+// Minimal DER reader: just enough to find a certificate's subject and key.
+function derNode(buf, pos) {
+  let len = buf[pos + 1], p = pos + 2;
+  if (len & 0x80) {
+    const n = len & 0x7f;
+    len = 0;
+    for (let i = 0; i < n; i++) len = len * 256 + buf[p++];
+  }
+  if (p + len > buf.length) throw new Error("truncated DER");
+  return { tag: buf[pos], start: p, end: p + len };
+}
+
+function derChildren(buf, node) {
+  const out = [];
+  for (let p = node.start; p < node.end; ) {
+    const c = derNode(buf, p);
+    out.push(c);
+    p = c.end;
+  }
+  return out;
+}
+
+function derOid(buf, node) {
+  const parts = [];
+  let v = 0;
+  for (let p = node.start; p < node.end; p++) {
+    v = v * 128 + (buf[p] & 0x7f);
+    if (!(buf[p] & 0x80)) {
+      if (!parts.length) parts.push(v < 80 ? Math.floor(v / 40) : 2, v < 80 ? v % 40 : v - 80);
+      else parts.push(v);
+      v = 0;
+    }
+  }
+  return parts.join(".");
+}
+
+function derText(buf, node) {
+  return new TextDecoder().decode(buf.subarray(node.start, node.end));
+}
+
+// Common name (or organization) from an X.509 Name.
+function nameOf(buf, name) {
+  const attrs = {};
+  for (const set of derChildren(buf, name)) {
+    for (const atv of derChildren(buf, set)) {
+      const [type, value] = derChildren(buf, atv);
+      attrs[derOid(buf, type)] = derText(buf, value);
+    }
+  }
+  return attrs["2.5.4.3"] || attrs["2.5.4.10"] || "(unnamed)";
+}
+
+// Description of a SubjectPublicKeyInfo: "ECDSA P-256", "RSA 2048", ...
+function keyOf(buf, spki) {
+  const [alg, bits] = derChildren(buf, spki);
+  const [algOid, params] = derChildren(buf, alg);
+  const oid = derOid(buf, algOid);
+  if (oid === "1.2.840.10045.2.1") {
+    const curve = params && params.tag === 0x06 ? derOid(buf, params) : "";
+    return { key: "ECDSA " + (EC_CURVES[curve] || curve || "(explicit curve)"), p256: curve === "1.2.840.10045.3.1.7" };
+  }
+  const name = KEY_OIDS[oid];
+  if (name && name.startsWith("RSA")) {
+    // BIT STRING: one byte of unused bits, then SEQUENCE { modulus, exponent }.
+    const [modulus] = derChildren(buf, derNode(buf, bits.start + 1));
+    let s = modulus.start;
+    while (s < modulus.end && buf[s] === 0) s++;
+    const size = (modulus.end - s - 1) * 8 + (32 - Math.clz32(buf[s]));
+    return { key: name + " " + size, p256: false };
+  }
+  return { key: name || "Unknown key (" + oid + ")", p256: false };
+}
+
+function parseCert(b64) {
+  try {
+    const bin = atob(b64);
+    const buf = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+    const [tbs] = derChildren(buf, derNode(buf, 0));
+    const f = derChildren(buf, tbs);
+    const i = f[0].tag === 0xa0 ? 1 : 0; // optional [0] version
+    // serial, signature, issuer, validity, subject, subjectPublicKeyInfo
+    return { name: nameOf(buf, f[i + 4]), issuer: nameOf(buf, f[i + 2]), ...keyOf(buf, f[i + 5]) };
+  } catch (e) {
+    return { name: "(unreadable certificate)", issuer: "", key: "unknown", p256: false };
+  }
+}
+
+// cas: every certificate after the leaf (intermediates, then the root).
+// Chrome returns the chain the server sent, which usually stops before the
+// root; then missingRoot names the root that couldn't be checked.
+function summarizeChain(b64certs) {
+  if (!b64certs || !b64certs.length) return null;
+  const certs = b64certs.map(parseCert);
+  const [leaf, ...cas] = certs;
+  const last = certs[certs.length - 1];
+  const missingRoot = last.issuer && last.issuer !== last.name ? last.issuer : "";
+  return { leaf, cas, missingRoot, caP256: cas.some(c => c.p256) };
+}
+
 // --- Storage ------------------------------------------------------------------
 // Per-tab results live in session storage so they survive service-worker
 // restarts. A per-host cache covers pages that load without a network
@@ -112,12 +238,18 @@ function isWebUrl(url) {
 async function updateBadge(tabId, state) {
   let text = "", color = "#9e9e9e", title = "PQC Checker";
   const main = state && state.main;
-  if (main && main.verdict === "pq") {
+  const caWarning = main && main.chain && main.chain.caP256
+    ? "Chrome plans to distrust this site's certificate from " + P256_CA_DISTRUST_DATE + " (ECDSA P-256 CA key)"
+    : "";
+  if (main && main.verdict === "pq" && caWarning) {
+    text = "CA"; color = "#e65100";
+    title = "Post-quantum key exchange, but " + caWarning;
+  } else if (main && main.verdict === "pq") {
     text = "PQ"; color = "#2e7d32";
     title = "Post-quantum key exchange: " + main.keyExchangeGroup;
   } else if (main && main.verdict === "classic") {
     text = "!"; color = "#c62828";
-    title = "NOT post-quantum: " + main.keyExchangeGroup;
+    title = "NOT post-quantum: " + main.keyExchangeGroup + (caWarning ? ". " + caWarning : "");
   } else if (main && main.verdict === "insecure") {
     text = "HTTP"; color = "#b71c1c";
     title = "Unencrypted connection (HTTP)";
@@ -145,6 +277,48 @@ async function maybeNotify(host, main) {
   });
 }
 
+async function maybeNotifyCA(host, main) {
+  const { notify } = await getSettings();
+  if (!notify || !main.chain || !main.chain.caP256) return;
+  const key = "notifiedCA:" + host; // once per site per browser session
+  if ((await chrome.storage.session.get(key))[key]) return;
+  await chrome.storage.session.set({ [key]: true });
+  const ca = main.chain.cas.find(c => c.p256);
+  chrome.notifications.create("pqc-ca-" + host + "-" + Date.now(), {
+    type: "basic", iconUrl: "icons/icon128.png",
+    title: "Certificate to be distrusted: " + host,
+    message: "Chrome plans to stop trusting ECDSA P-256 CA keys from " + P256_CA_DISTRUST_DATE +
+      ". This site's certificate chain includes " + ca.name + " (P-256).",
+    priority: 1
+  });
+}
+
+// Add the certificate chain to the tab's page result, once per origin.
+const chainByOrigin = new Map(); // origin -> summarizeChain() result
+
+async function checkChain(tabId) {
+  const state = await getTabState(tabId);
+  if (!state || !state.main || state.main.verdict === "insecure" || state.main.chain || !attached.has(tabId)) return;
+  const origin = new URL(state.url).origin;
+  let chain = chainByOrigin.get(origin);
+  if (!chain) {
+    try {
+      const { tableNames } = await chrome.debugger.sendCommand({ tabId }, "Network.getCertificate", { origin });
+      chain = summarizeChain(tableNames);
+    } catch (e) { return; }
+    if (!chain) return;
+    chainByOrigin.set(origin, chain);
+  }
+  // The page may have changed while we waited.
+  const cur = await getTabState(tabId);
+  if (!cur || cur.url !== state.url || !cur.main || cur.main.chain) return;
+  cur.main = { ...cur.main, chain };
+  await setTabState(tabId, cur);
+  if (!cur.main.fromCache) await setHostResult(cur.host, cur.main);
+  await updateBadge(tabId, cur);
+  await maybeNotifyCA(cur.host, cur.main);
+}
+
 // --- Recording results -----------------------------------------------------
 
 // Called when the tab's top-level page commits (possibly more than once for
@@ -161,6 +335,7 @@ async function commitMain(tabId, url, result) {
   await setTabState(tabId, state);
   await updateBadge(tabId, state);
   if (result) await maybeNotify(host, result);
+  checkChain(tabId);
 }
 
 // Fill in the page result on an already-committed page, keeping what else
@@ -171,6 +346,7 @@ async function fillMain(tabId, state, result) {
   await setTabState(tabId, state);
   await updateBadge(tabId, state);
   await maybeNotify(state.host, result);
+  checkChain(tabId);
 }
 
 // Last TLS result seen per tab and host, from any request (page, image,
